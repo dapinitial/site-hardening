@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   clientIp, publicOrigin, securityHeaders, crossSiteRefused, limited, budget, safeEqual, keyGate,
-  formToken, honeypotFilled, requestLooksForged, looksLikeBot,
+  formToken, honeypotFilled, honeypotVerdict, honeypotField, HONEYPOT, AUTOFILL_NAMES, requestLooksForged, looksLikeBot,
 } from './shield.mjs';
 
 const req = (headers = {}, method = 'GET') => new Request('http://internal:8080/x', { method, headers });
@@ -65,8 +65,14 @@ test('form token: signed, too fast is refused, tampering is refused', async () =
 });
 
 test('bot signals', () => {
-  assert.equal(honeypotFilled({ website: 'x' }), true);
+  assert.equal(honeypotFilled({ [HONEYPOT]: 'x' }), true);
   assert.equal(honeypotFilled({}), false);
+  assert.equal(honeypotFilled({ company: 'Unakin' }), false);   // a real field autofill fills is never the trap
+  assert.equal(honeypotVerdict({}, false), 'clean');
+  assert.equal(honeypotVerdict({ [HONEYPOT]: 'x' }, false), 'drop');   // no real page behind it: a bot
+  assert.equal(honeypotVerdict({ [HONEYPOT]: 'Unakin' }, true), 'flag');   // a real, aged page: autofill on a person, delivered
+  assert.ok(AUTOFILL_NAMES.test('company') && AUTOFILL_NAMES.test('website') && !AUTOFILL_NAMES.test(HONEYPOT));
+  assert.ok(honeypotField().includes(`name="${HONEYPOT}"`) && honeypotField().includes('data-1p-ignore'));
   assert.equal(requestLooksForged(req({ 'sec-ch-ua': '"Chromium"', 'user-agent': 'Mozilla/5.0 (X11; U; Win95) BonEcho/2.0', 'accept-language': 'en' })), 'ua contradicts client hints');
   assert.equal(requestLooksForged(req({ 'user-agent': 'curl/8' })), 'no accept-language');
   assert.equal(requestLooksForged(req({ 'user-agent': 'Mozilla/5.0 Chrome/130', 'sec-ch-ua': '"Chromium"', 'accept-language': 'en' })), null);
@@ -103,7 +109,7 @@ test('spikeAlert fires once at the threshold, then stays silent', async () => {
 
 test('attemptRow hashes the address and keeps only allowlisted headers', () => {
   const r = new Request('http://x/api/intake', { method: 'POST', headers: { 'user-agent': 'UA', 'accept-language': 'en', 'x-forwarded-for': '6.6.6.6, 1.2.3.4, 10.0.0.1', cookie: 'secret=1' } });
-  const row = attemptRow(r, { site: 's', form: '/api/intake', body: { name: 'Bob', email: 'Target@Example.COM', website: 'spam', t: `${Date.now() - 5000}.sig` }, reason: 'honeypot', secret: 'k' });
+  const row = attemptRow(r, { site: 's', form: '/api/intake', body: { name: 'Bob', email: 'Target@Example.COM', [HONEYPOT]: 'spam', t: `${Date.now() - 5000}.sig` }, reason: 'honeypot', secret: 'k' });
   assert.equal(row.ip, '1.2.3.4');
   assert.equal(row.victim_domain, 'example.com');
   assert.equal(row.victim_hash.length, 24);

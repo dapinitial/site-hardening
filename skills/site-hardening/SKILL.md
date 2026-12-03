@@ -53,9 +53,20 @@ Copy `shield.mjs` (and `blocklist.mjs`) into the project, wire it per `adapters.
    behind that URL. A range that attacked one site is blocked on all of them within the hour.
 7. **Gates that fail closed.** `keyGate(given, process.env.ADMIN_KEY)`: no key configured in
    production means nobody gets in, not everybody.
-8. **Form gates**, cheapest first: blocklist, honeypot, signed render token with a 4-second minimum
-   (`formToken`), `requestLooksForged`, `looksLikeBot`, then the rate limits. Answer every drop with
-   the normal success response so a bot learns nothing.
+8. **Form gates**, cheapest first: blocklist, `requestLooksForged`, signed render token with a
+   4-second minimum (`formToken`), the honeypot, `looksLikeBot`, then the rate limits. Answer every
+   drop with the normal success response so a bot learns nothing. **The gates protect leads, so they
+   must never eat one:**
+   - The honeypot is named `HONEYPOT` (`sh_hp`) and rendered with `honeypotField()`. Never name a trap
+     after anything autofill knows (company, organization, website, url, address, phone, email,
+     name): browsers and password managers fill hidden fields, and every person with a saved company
+     is "caught". davidpuerto.com's `company` trap dropped its owner's own knock on 2026-12-03 and
+     would have done the same to every autofilling lead, silently, behind a success message.
+   - A filled trap is decided with `honeypotVerdict(body, token.ok)`: no valid token means a bot
+     (drop); a valid, aged token means a person whose autofill misfired (deliver it, flagged "hidden
+     field filled", and log it). A lead is never lost on the trap alone.
+   - Every drop is logged (`attemptRow`), never only answered: a silent drop is a lost lead nobody
+     can count.
 9. **A forensic log and a spike alert on every form.** `attemptRow` writes one row per hit to the
    `attempts` table, accepted or dropped, with the header fingerprint and the typed address hashed.
    `spikeAlert` tells the owner within the hour when drops or accepts jump, then stays silent for
@@ -82,7 +93,8 @@ node ~/.claude/skills/site-hardening/assets/check.mjs https://example.com \
   --form /api/contact --resolve <project>.supabase.co --mail example.com --embed /embed
 ```
 
-Run it after every deploy and on a schedule. It found, from outside, the HSTS header one app
+Add `--pages /contact,/chess` to read every page with a form: the **traps** check fails on any hidden
+field named so autofill would fill it. Run it after every deploy and on a schedule. It found, from outside, the HSTS header one app
 believed it was sending and a waitlist posting to a database project that no longer existed.
 `--limits N` proves a forged address can't escape the per-address cap, but it spends N hits of
 the form's real caps, so run it right after a deploy, not every five minutes. `--json` gives a
@@ -138,6 +150,7 @@ The fleet audit on Oct 22–23 2026, so the next one knows what to look for:
 | Admin page open because no key was configured | Panogram |
 | Leftmost `X-Forwarded-For` behind the rate limiter | Shotgun Detour |
 | HSTS never sent behind the proxy | portal.unakin.com |
+| Honeypot named `company`: autofill filled it, real people dropped as bots behind a success message (found 2026-12-03) | davidpuerto.com contact, chess knock, password request |
 | No headers at all | Shotgun Detour, Panogram, unakin.com/play |
 | Locked assets decrypted without the cookie | davidpuerto.com |
 | Alert emails anyone could trigger without limit | davidpuerto.com visit log |

@@ -150,9 +150,24 @@ export function formToken(secret) {
   };
 }
 
-/** Honeypot: a field real people never see or fill (hide it with CSS, name it something tempting
- * like `website` or `company`). Answer a filled one with the normal success response. */
-export const honeypotFilled = (body, field = 'website') => typeof body?.[field] === 'string' && body[field].trim().length > 0;
+/** Honeypot: a field people never see. NEVER name it after something a browser or password manager
+ * autofills (company, organization, website, url, address, phone, fax, email, name...): autofill fills
+ * hidden fields too, and every person with a saved company was dropped as a bot. Learned 2026-12-03,
+ * when davidpuerto.com's `company` trap silently threw away the owner's own chess knock and would have
+ * done the same to any lead. The default name means nothing to any autofill; render it with
+ * `honeypotField()`, which also carries the password managers' ignore attributes. */
+export const HONEYPOT = 'sh_hp';
+/** Names autofill recognises: never use one for a trap (check.mjs flags a hidden input named like these). */
+export const AUTOFILL_NAMES = /^(company|organi[sz]ation|org|business|website|web|url|homepage|site|address\d?|street|city|state|zip|postal|country|phone|tel|mobile|fax|email\d?|e-mail|name|first[-_]?name|last[-_]?name|full[-_]?name|title|job[-_]?title)$/i;
+export const honeypotFilled = (body, field = HONEYPOT) => typeof body?.[field] === 'string' && body[field].trim().length > 0;
+/** The trap as markup: off screen (not display:none, which some bots skip), out of the tab order, hidden
+ * from screen readers, and marked for 1Password, LastPass and Bitwarden to leave alone. */
+export const honeypotField = (name = HONEYPOT) => `<div aria-hidden="true" style="position:absolute;left:-10000px;top:auto;width:1px;height:1px;overflow:hidden"><label>Leave this empty <input type="text" name="${name}" tabindex="-1" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other"></label></div>`;
+/** What a filled trap means. Filled with no valid render token: a bot, drop it. Filled, but the page
+ * really rendered and someone took 4 s or more (a valid `formToken`): most likely autofill on a person,
+ * so deliver it flagged and log it; a lead is never thrown away on the trap alone.
+ * @returns {'clean'|'drop'|'flag'} */
+export const honeypotVerdict = (body, tokenOk, field = HONEYPOT) => (!honeypotFilled(body, field) ? 'clean' : tokenOk ? 'flag' : 'drop');
 
 /** Header shapes no real browser produces. Learned from the 2026-09 botnet: headless Chromium that
  * sends Chrome's client hints while claiming a 2005 browser, and never sends Accept-Language. */
@@ -227,7 +242,7 @@ export function attemptRow(req, { site, form, body = {}, reason, secret, emailFi
   const len = (v) => (typeof v === 'string' ? v.length : v == null ? null : -1);
   const shape = { fields: Object.keys(body).slice(0, 30) };
   for (const [k, v] of Object.entries(body)) if (k !== emailField && k !== tokenField) shape[`${k}_len`] = len(v);
-  shape.honeypot = ['website', 'company', 'url'].some((k) => typeof body[k] === 'string' && body[k].length > 0 && k !== 'company') || false;
+  shape.honeypot = honeypotFilled(body);
   return {
     site, form, reason,
     ip: clientIp(req, socketAddress),

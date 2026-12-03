@@ -96,7 +96,7 @@ const server = createServer((req, res) => {
 ## The forensic log and alerts (any stack)
 
 ```js
-import { attemptRow, spikeAlert, formToken, honeypotFilled, requestLooksForged, looksLikeBot, limited, HOUR } from './shield.mjs';
+import { attemptRow, spikeAlert, formToken, honeypotVerdict, honeypotField, requestLooksForged, looksLikeBot, limited, HOUR } from './shield.mjs';
 import { Blocklist } from './blocklist.mjs';
 
 const block = new Blocklist({ url: process.env.BLOCKLIST_URL });
@@ -111,18 +111,21 @@ async function intake(req, body) {
   };
   const ip = clientIp(req);
   if (block.has(ip)) return drop('blocked range');
-  if (honeypotFilled(body)) return drop('honeypot');
   const forged = requestLooksForged(req); if (forged) return drop(forged);
-  const tok = token.verify(body.t); if (!tok.ok) return drop(tok.why);
+  const tok = token.verify(body.t);
+  const trap = honeypotVerdict(body, tok.ok);       // a filled trap with a real, aged page: autofill on a person
+  if (trap === 'drop') return drop('honeypot');
+  if (!tok.ok) return drop(tok.why);
   const bot = looksLikeBot(body); if (bot) return drop(bot);
   if (limited('intake:' + ip, 3, HOUR) || limited('intake:*', 20, HOUR)) return drop('rate');
-  // …store the lead, then:
+  // …store the lead (when trap === 'flag', mark it "hidden field filled: probably autofill" for the owner), then:
   void db.from('attempts').insert(attemptRow(req, { site: 'example.com', form: '/api/intake', body, reason: 'accepted', secret: process.env.FORM_SECRET }));
   void alerts.note('accepted', body.email);
 }
 ```
 
-Mint the token where the form renders (`token.mint()` into a hidden field named `t`).
+Mint the token where the form renders (`token.mint()` into a hidden field named `t`), and put the trap in
+with `honeypotField()`. Never hand-name a trap after anything autofill knows (`company`, `website`...).
 
 ## Paid models
 

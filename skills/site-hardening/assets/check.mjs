@@ -2,13 +2,15 @@
 // check.mjs — the live check. Runs against a deployed site from outside and says what drifted.
 //
 //   node check.mjs https://example.com [--form /api/contact] [--resolve host,host] [--mail example.com]
-//                  [--dkim selector] [--embed /embed] [--limits 6] [--json]
+//                  [--dkim selector] [--embed /embed] [--limits 6] [--pages /contact,/chess] [--json]
 //
 //   headers   the six security headers and no server/framework disclosure
 //   form      (--form) a cross-site POST is refused (403) and a same-site one reaches validation
 //   resolve   (--resolve) every third-party host the page depends on answers (a waitlist posting
 //             to a database project that no longer exists looks fine from the page)
 //   mail      (--mail) SPF and DMARC records exist on a sending domain (--dkim adds the selector)
+//   traps     every hidden-looking form field on / and --pages is named so autofill can't fill it
+//             (a trap named company or website catches people, not bots)
 //   embed     (--embed) paths meant to be framed by partners don't carry a same-origin frame rule
 //   limits    (--limits N) N posts with a rotating forged X-Forwarded-For from this one address
 //             still hit a 429. OFF by default: it spends N hits of the form's own caps, so run it
@@ -103,6 +105,27 @@ if (mail) {
   add(`DMARC on ${mail}`, !!dmarc && !monitoring, dmarc ? dmarc + (monitoring ? '  (p=none only monitors; move to quarantine or reject once the reports look clean)' : '') : 'missing');
   const sel = opt('--dkim');
   if (sel) { const d = await txt(`${sel}._domainkey.${mail}`); add(`DKIM ${sel} on ${mail}`, d.some((r) => /v=DKIM1|p=/.test(r)), d.length ? 'present' : 'missing'); }
+}
+
+// ---- traps -------------------------------------------------------------------------------
+// A honeypot named after something autofill knows (company, website, url...) catches people, not bots:
+// their browser or password manager fills it, and the form throws their message away. Learned 2026-12-03.
+// Reads the landing page and every --pages path for hidden-looking inputs (tabindex -1, aria-hidden, a
+// class like hp/honeypot/trap) and fails on any whose name autofill would fill.
+{
+  const AUTOFILL = /^(company|organi[sz]ation|org|business|website|web|url|homepage|site|address\d?|street|city|state|zip|postal|country|phone|tel|mobile|fax|email\d?|e-mail|name|first[-_]?name|last[-_]?name|full[-_]?name|title|job[-_]?title)$/i;
+  const pages = ['/', ...(opt('--pages') ?? '').split(',').filter(Boolean)];
+  const bad = [];
+  for (const path of pages) {
+    const res = await get(path, { redirect: 'follow' }); if (!res.text) continue;
+    const html = await res.text();
+    for (const tag of html.match(/<input\b[^>]*>/gi) ?? []) {
+      const name = tag.match(/\bname=["']?([^"'\s>]+)/i)?.[1];
+      const hidden = /tabindex=["']?-1/i.test(tag) || /aria-hidden=["']?true/i.test(tag) || /class=["'][^"']*\b(hp|honeypot|trap)\b/i.test(tag);
+      if (name && hidden && !/type=["']?hidden/i.test(tag) && AUTOFILL.test(name)) bad.push(`${path} name="${name}"`);
+    }
+  }
+  add('honeypots autofill cannot fill', bad.length === 0, bad.length ? `autofill will fill: ${bad.join(', ')} (rename to shield's HONEYPOT, render with honeypotField())` : `${pages.length} page(s) read`);
 }
 
 // ---- embed ------------------------------------------------------------------------------
